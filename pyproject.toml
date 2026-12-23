@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "box64-opcode-matrix"
+version = "0.1.0"
+description = "Machine-readable x86_64 opcode coverage matrix and read-only target/reference locator for Box64's interpreter and DynaRec backends."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [
+  { name = "Alexander Arnold" },
+]
+keywords = ["box64", "dynarec", "x86_64", "opcode-matrix", "arm64", "riscv64", "loongarch64", "ppc64le"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Software Development :: Code Generators",
+]
+
+[project.scripts]
+box64-matrix = "box64_matrix.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
