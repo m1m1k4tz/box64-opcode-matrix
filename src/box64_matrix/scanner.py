@@ -106,6 +106,10 @@ class OpcodeEntry:
     dynarec: Dict[str, bool] = dataclasses.field(
         default_factory=lambda: {b: False for b in BACKENDS}
     )
+    dynarec_variants: Dict[str, List[str]] = dataclasses.field(
+        default_factory=lambda: {b: [] for b in BACKENDS}
+    )
+    extension_gates: Dict[str, List[str]] = dataclasses.field(default_factory=dict)
     locations: Dict[str, List[Dict[str, object]]] = dataclasses.field(default_factory=dict)
 
     def to_dict(self, include_locations: bool = False) -> Dict[str, object]:
@@ -116,7 +120,10 @@ class OpcodeEntry:
             "opcode": f"0x{self.opcode:02X}",
             "interpreter": self.interpreter,
             "dynarec": dict(self.dynarec),
+            "dynarec_variants": {b: list(v) for b, v in self.dynarec_variants.items() if v},
         }
+        if self.extension_gates:
+            out["extension_gates"] = {k: list(v) for k, v in sorted(self.extension_gates.items())}
         if include_locations:
             out["locations"] = self.locations
         return out
@@ -247,6 +254,17 @@ def discover_opcode_files(repo_root: Path) -> List[OpcodeSourceFile]:
         file_prefix = f"dynarec_{arch}_"
         all_stems = {p.stem for p in arch_dir.glob(f"{file_prefix}*.c")}
 
+        # Precompute canonical prefixes that have a _vector file for this arch so split
+        # non-vector files sharing that prefix (e.g. dynarec_rv64_660f38.c -> 0x66_0x0F)
+        # are labeled "scalar" consistently alongside dynarec_rv64_660f.c.
+        vector_prefixes = set()
+        for stem in all_stems:
+            raw_sfx = stem[len(file_prefix) :]
+            if raw_sfx.endswith("_vector"):
+                base_sfx = raw_sfx[: -len("_vector")]
+                if base_sfx in PREFIX_SPECS:
+                    vector_prefixes.add(PREFIX_SPECS[base_sfx][0])
+
         for path in sorted(arch_dir.glob(f"{file_prefix}*.c")):
             suffix = path.stem[len(file_prefix) :]
             variant = "default"
@@ -264,11 +282,14 @@ def discover_opcode_files(repo_root: Path) -> List[OpcodeSourceFile]:
             if suffix not in PREFIX_SPECS:
                 continue
 
-            # If a _vector sibling exists for this suffix, label the non-vector file "scalar".
-            if variant == "default" and f"{file_prefix}{suffix}_vector" in all_stems:
+            prefix, nested = PREFIX_SPECS[suffix]
+
+            # If a _vector sibling exists for this suffix or canonical prefix, label "scalar".
+            if variant == "default" and (
+                f"{file_prefix}{suffix}_vector" in all_stems or prefix in vector_prefixes
+            ):
                 variant = "scalar"
 
-            prefix, nested = PREFIX_SPECS[suffix]
             found.append(
                 OpcodeSourceFile(
                     target=arch,
@@ -331,6 +352,15 @@ def scan_box64(repo_root: Path) -> ScanResult:
                     entry.interpreter = True
                 else:
                     entry.dynarec[sf.target] = True
+                    vlist = entry.dynarec_variants[sf.target]
+                    if c.variant not in vlist:
+                        vlist.append(c.variant)
+                    if c.extension_gates:
+                        existing_gates = entry.extension_gates.setdefault(sf.target, [])
+                        for g in c.extension_gates:
+                            if g not in existing_gates:
+                                existing_gates.append(g)
+                        existing_gates.sort()
 
                 loc_info: Dict[str, object] = {
                     "file": c.file,
@@ -340,6 +370,10 @@ def scan_box64(repo_root: Path) -> ScanResult:
                 }
                 if c.modrm_extensions is not None:
                     loc_info["modrm_extensions"] = c.modrm_extensions
+                if c.extension_gates:
+                    loc_info["extension_gates"] = list(c.extension_gates)
+                if c.xtheadvector_excluded:
+                    loc_info["xtheadvector_excluded"] = True
                 entry.locations.setdefault(sf.target, []).append(loc_info)
 
     return ScanResult(

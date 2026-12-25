@@ -19,6 +19,10 @@ DELEGATE_CALL_RE = re.compile(
     r"^\s*(?:return\s+|addr\s*=\s*)?dynarec(?:64|32)?_[A-Za-z0-9_]+\s*\([^;]*\)\s*;\s*(?:break\s*;\s*)?$"
 )
 INLINE_COMMENT_RE = re.compile(r"(?:/\*\s*([^*]+?)\s*\*/|//\s*(.+))$")
+CPUEXT_RE = re.compile(r"\bcpuext\.([a-zA-Z0-9_]+)")
+XTHEAD_SKIP_RE = re.compile(
+    r"\bif\s*\(\s*cpuext\.xtheadvector\s*\)\s*(?:\{\s*)?(?:DEFAULT(?:_VECTOR)?|return\s+0)\s*;"
+)
 
 
 @dataclasses.dataclass
@@ -33,6 +37,8 @@ class ParsedCase:
     mnemonic: Optional[str] = None
     modrm_extensions: Optional[List[int]] = None
     variant: str = "default"  # "default" | "scalar" | "vector"
+    extension_gates: Optional[List[str]] = None
+    xtheadvector_excluded: bool = False
 
 
 @dataclasses.dataclass
@@ -456,6 +462,15 @@ def _parse_switch_block(
             if implemented
             else None
         )
+        ext_gates: Optional[List[str]] = None
+        xthead_excl = False
+        if implemented:
+            raw_exts = sorted(
+                {m.group(1) for m in CPUEXT_RE.finditer(arm_clean) if m.group(1) != "vlen"}
+            )
+            if raw_exts:
+                ext_gates = raw_exts
+            xthead_excl = bool(XTHEAD_SKIP_RE.search(arm_clean))
 
         for op, ln in labels:
             case_line_map[op] = ln
@@ -473,6 +488,8 @@ def _parse_switch_block(
                     mnemonic=short_mnem,
                     modrm_extensions=modrm_exts,
                     variant=variant,
+                    extension_gates=ext_gates,
+                    xtheadvector_excluded=xthead_excl,
                 )
             )
 
