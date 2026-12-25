@@ -108,10 +108,26 @@ def locate_opcode(
     for target in target_arches:
         existing = entry.locations.get(target, []) if entry else []
         if existing:
-            targets_info[target] = {
+            variants_present = list(entry.dynarec_variants.get(target, [])) if entry else []
+            t_info: Dict[str, object] = {
                 "implemented": True,
+                "variants": variants_present,
                 "locations": existing,
             }
+            if entry and target in entry.extension_gates:
+                t_info["extension_gates"] = list(entry.extension_gates[target])
+            if "scalar" in variants_present and "vector" not in variants_present:
+                vec_switches = [
+                    loc
+                    for loc in scan.switch_locations.get(target, [])
+                    if loc.prefix == prefix and loc.variant == "vector"
+                ]
+                if vec_switches:
+                    t_info["vector_insertion_points"] = [
+                        _insertion_hint(loc, opcode)
+                        for loc in _select_switch_for_opcode(vec_switches, opcode)
+                    ]
+            targets_info[target] = t_info
             continue
 
         matching_switches = [
@@ -176,6 +192,117 @@ def locate_opcode(
         "instruction": entry.instruction if entry else None,
         "interpreter": entry.interpreter if entry else False,
         "dynarec": dict(entry.dynarec) if entry else {b: False for b in BACKENDS},
+        "dynarec_variants": (
+            {b: list(v) for b, v in entry.dynarec_variants.items() if v} if entry else {}
+        ),
+        "extension_gates": (
+            {k: list(v) for k, v in sorted(entry.extension_gates.items())} if entry else {}
+        ),
         "targets": targets_info,
         "references": references,
     }
+
+
+def find_vector_gaps(
+    scan: ScanResult,
+    arch: str = "rv64",
+    *,
+    prefix: Optional[str] = None,
+    vex_only: bool = False,
+) -> List[Dict[str, object]]:
+    """List opcodes implemented in scalar dynarec for a vectorized prefix but missing from *_vector.c."""
+    vector_switches_by_prefix: Dict[str, List[SwitchLocation]] = {}
+    for loc in scan.switch_locations.get(arch, []):
+        if loc.variant == "vector":
+            vector_switches_by_prefix.setdefault(loc.prefix, []).append(loc)
+
+    gaps: List[Dict[str, object]] = []
+    for key in sorted(scan.entries.keys()):
+        entry = scan.entries[key]
+        if vex_only and not entry.prefix.startswith("VEX_"):
+            continue
+        if prefix and entry.prefix != prefix:
+            continue
+        if entry.prefix not in vector_switches_by_prefix:
+            continue
+        variants = entry.dynarec_variants.get(arch, [])
+        if not entry.dynarec.get(arch):
+            continue
+        if "vector" in variants:
+            continue
+
+        vec_locs = _select_switch_for_opcode(vector_switches_by_prefix[entry.prefix], entry.opcode)
+        scalar_locs = [
+            loc for loc in entry.locations.get(arch, []) if loc.get("variant") != "vector"
+        ]
+        gaps.append(
+            {
+                "key": entry.key,
+                "mnemonic": entry.mnemonic,
+                "instruction": entry.instruction,
+                "prefix": entry.prefix,
+                "opcode": f"0x{entry.opcode:02X}",
+                "variants_present": list(variants),
+                "extension_gates": list(entry.extension_gates.get(arch, [])),
+                "scalar_locations": scalar_locs,
+                "vector_insertion_points": [_insertion_hint(loc, entry.opcode) for loc in vec_locs],
+            }
+        )
+    return gaps
+
+
+def find_modrm_gaps(
+    scan: ScanResult,
+    arch: str,
+    *,
+    vs: str = "interpreter",
+    prefix: Optional[str] = None,
+    vex_only: bool = False,
+) -> List[Dict[str, object]]:
+    """List ModR/M /0../7 sub-opcode extensions present in `vs` but missing in `arch`."""
+    gaps: List[Dict[str, object]] = []
+    for key in sorted(scan.entries.keys()):
+        entry = scan.entries[key]
+        if vex_only and not entry.prefix.startswith("VEX_"):
+            continue
+        if prefix and entry.prefix != prefix:
+            continue
+        ref_has = entry.interpreter if vs == "interpreter" else entry.dynarec.get(vs, False)
+        if not (ref_has and entry.dynarec.get(arch, False)):
+            continue
+
+        ref_locs = entry.locations.get(vs, [])
+        arch_locs = entry.locations.get(arch, [])
+        ref_exts = sorted(
+            {
+                int(ext)
+                for loc in ref_locs
+                for ext in (loc.get("modrm_extensions") or [])  # type: ignore[union-attr]
+            }
+        )
+        arch_exts = sorted(
+            {
+                int(ext)
+                for loc in arch_locs
+                for ext in (loc.get("modrm_extensions") or [])  # type: ignore[union-attr]
+            }
+        )
+        if not ref_exts or not arch_exts:
+            continue
+        missing_exts = sorted(set(ref_exts) - set(arch_exts))
+        if missing_exts:
+            gaps.append(
+                {
+                    "key": entry.key,
+                    "mnemonic": entry.mnemonic,
+                    "instruction": entry.instruction,
+                    "prefix": entry.prefix,
+                    "opcode": f"0x{entry.opcode:02X}",
+                    "reference_extensions": ref_exts,
+                    "arch_extensions": arch_exts,
+                    "missing_extensions": missing_exts,
+                    "arch_locations": arch_locs,
+                    "reference_locations": ref_locs,
+                }
+            )
+    return gaps

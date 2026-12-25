@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from .locator import locate_opcode
+from .locator import find_modrm_gaps, find_vector_gaps, locate_opcode
 from .scanner import BACKENDS, ScanResult, normalize_prefix, scan_box64
 
 
@@ -153,8 +153,38 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional prefix filter (e.g. VEX_0x66_0x0F_0x38, 660F38, or 'VEX' for all AVX).",
     )
+    p_gaps.add_argument(
+        "--variant",
+        default="any",
+        choices=("any", "vector"),
+        help="Check overall coverage ('any') or RVV/vector table gaps ('vector').",
+    )
+    p_gaps.add_argument(
+        "--include-modrm",
+        action="store_true",
+        help="Also diff ModR/M /0../7 sub-opcode extensions for opcodes present in both targets.",
+    )
     p_gaps.add_argument("--limit", type=int, default=0, help="Limit number of results (0 = all).")
     p_gaps.add_argument("--compact", action="store_true", help="Emit compact JSON.")
+
+    # vector-gaps
+    p_vgaps = sub.add_parser(
+        "vector-gaps",
+        help="List opcodes implemented in scalar dynarec for a vectorized prefix but missing from *_vector.c.",
+    )
+    p_vgaps.add_argument(
+        "--arch",
+        default="rv64",
+        choices=BACKENDS,
+        help="Target DynaRec backend with *_vector.c tables (default: rv64).",
+    )
+    p_vgaps.add_argument(
+        "--prefix",
+        default=None,
+        help="Optional prefix filter (e.g. 660F3A, 660F38, VEX_0x66_0x0F_0x38, or 'VEX').",
+    )
+    p_vgaps.add_argument("--limit", type=int, default=0, help="Limit number of results (0 = all).")
+    p_vgaps.add_argument("--compact", action="store_true", help="Emit compact JSON.")
 
     # locate
     p_loc = sub.add_parser(
@@ -184,6 +214,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_loc.add_argument("--compact", action="store_true", help="Emit compact JSON.")
 
     return p
+
+
+def _parse_prefix_filter(raw_prefix: Optional[str]) -> Tuple[Optional[str], bool]:
+    if not raw_prefix:
+        return None, False
+    if raw_prefix.strip().upper() in ("VEX", "AVX"):
+        return None, True
+    return normalize_prefix(raw_prefix), False
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -219,18 +257,44 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         _emit_json(matrix, args.output, args.compact)
         return 0
 
+    if args.command == "vector-gaps" or (
+        args.command == "gaps" and getattr(args, "variant", "any") == "vector"
+    ):
+        try:
+            prefix_filter, vex_only = _parse_prefix_filter(args.prefix)
+        except ValueError as exc:
+            print(json.dumps({"error": str(exc)}), file=sys.stderr)
+            return 2
+
+        vgaps = find_vector_gaps(
+            scan,
+            args.arch,
+            prefix=prefix_filter,
+            vex_only=vex_only,
+        )
+        total_vgaps = len(vgaps)
+        if args.limit > 0:
+            vgaps = vgaps[: args.limit]
+        _emit_json(
+            {
+                "arch": args.arch,
+                "variant": "vector",
+                "prefix_filter": "VEX_*" if vex_only else prefix_filter,
+                "total_missing": total_vgaps,
+                "returned": len(vgaps),
+                "missing": vgaps,
+            },
+            None,
+            args.compact,
+        )
+        return 0
+
     if args.command == "gaps":
-        prefix_filter: Optional[str] = None
-        vex_only = False
-        if args.prefix:
-            if args.prefix.strip().upper() in ("VEX", "AVX"):
-                vex_only = True
-            else:
-                try:
-                    prefix_filter = normalize_prefix(args.prefix)
-                except ValueError as exc:
-                    print(json.dumps({"error": str(exc)}), file=sys.stderr)
-                    return 2
+        try:
+            prefix_filter, vex_only = _parse_prefix_filter(args.prefix)
+        except ValueError as exc:
+            print(json.dumps({"error": str(exc)}), file=sys.stderr)
+            return 2
 
         gaps: List[Dict[str, object]] = []
         for key in sorted(scan.entries.keys()):
@@ -254,18 +318,28 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if args.limit > 0:
             gaps = gaps[: args.limit]
 
-        _emit_json(
-            {
-                "arch": args.arch,
-                "vs": args.vs,
-                "prefix_filter": "VEX_*" if vex_only else prefix_filter,
-                "total_missing": total_gaps,
-                "returned": len(gaps),
-                "missing": gaps,
-            },
-            None,
-            args.compact,
-        )
+        payload: Dict[str, object] = {
+            "arch": args.arch,
+            "vs": args.vs,
+            "prefix_filter": "VEX_*" if vex_only else prefix_filter,
+            "total_missing": total_gaps,
+            "returned": len(gaps),
+            "missing": gaps,
+        }
+        if args.include_modrm:
+            modrm_gaps = find_modrm_gaps(
+                scan,
+                args.arch,
+                vs=args.vs,
+                prefix=prefix_filter,
+                vex_only=vex_only,
+            )
+            payload["total_modrm_gaps"] = len(modrm_gaps)
+            payload["modrm_gaps"] = (
+                modrm_gaps[: args.limit] if args.limit > 0 else modrm_gaps
+            )
+
+        _emit_json(payload, None, args.compact)
         return 0
 
     if args.command == "locate":
