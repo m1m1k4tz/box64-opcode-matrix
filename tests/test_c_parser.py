@@ -106,6 +106,42 @@ class TestCParser(unittest.TestCase):
         prefixes = {loc.prefix for loc in locs}
         self.assertEqual(prefixes, {"0x66_0x0F", "0x66_0x0F_0x38"})
 
+    def test_extract_extension_gates_and_xtheadvector_exclusion(self) -> None:
+        src = """\
+void test_ext(uint8_t opcode) {
+    switch (opcode) {
+        case 0x38:
+            nextop = F8;
+            switch (nextop) {
+                case 0xDC:
+                    INST_NAME("AESENC Gx, Ex");
+                    if (cpuext.zvkned && cpuext.vlen >= 128) {
+                        emit_aes();
+                    }
+                    break;
+                case 0x41:
+                    INST_NAME("PHMINPOSUW Gx, Ex");
+                    if (cpuext.xtheadvector) DEFAULT_VECTOR;
+                    if (cpuext.zfa) emit_zfa();
+                    break;
+            }
+            break;
+    }
+}
+"""
+        cases, _ = parse_opcode_file(
+            src,
+            prefix="0x66_0x0F",
+            rel_file="src/dynarec/rv64/dynarec_rv64_660f_vector.c",
+            variant="vector",
+            allow_nested_38_3a=True,
+        )
+        by_op = {c.opcode: c for c in cases}
+        self.assertEqual(by_op[0xDC].extension_gates, ["zvkned"])
+        self.assertFalse(by_op[0xDC].xtheadvector_excluded)
+        self.assertEqual(by_op[0x41].extension_gates, ["xtheadvector", "zfa"])
+        self.assertTrue(by_op[0x41].xtheadvector_excluded)
+
 
 if __name__ == "__main__":
     unittest.main()
