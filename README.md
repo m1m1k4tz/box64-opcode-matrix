@@ -102,6 +102,18 @@ Pass `--include-locations` to also include exact `{file, line, end_line, variant
 }
 ```
 
+## Use Cases for Maintainers
+
+### General
+- **Find exact `switch` insertion points in seconds**: Run `locate --prefix <PFX> --opcode <OP> --arch <ARCH>` to jump straight to the right file, switch line, and neighboring `case` statements along with the matching `src/emu/` and `arm64` reference implementations.
+- **Track cross-backend parity as PRs land**: Export `scan -o opcode_matrix.json` on `main` and a PR branch to measure real coverage changes (filtering out `DEFAULT` / `DEFAULT_VECTOR` / `return 0;` stubs so counts stay honest).
+- **Prioritize missing instructions by prefix**: Use `gaps --arch <target> --vs arm64 --prefix <PFX>` to list high-value SSE/AVX/x87/LOCK gaps implemented in the interpreter and ARM64 but missing elsewhere.
+
+### RISC-V (RV64) Specific
+- **Work cleanly across RV64's split & vector tables**: Automatically handles RV64 range-router files (`dynarec_rv64_00_{0..3}.c`, `dynarec_rv64_0f_{0..3}.c`), `dynarec_rv64_660f38.c`, and paired scalar + RVV `*_vector.c` insertion points.
+- **Audit AVX/AVX2/FMA parity against ARM64**: Run `gaps --arch rv64 --vs arm64 --prefix VEX` to generate an up-to-date punch list of remaining RV64 VEX gaps (such as gathers, scalar reciprocals, and `F2`/`F3` variants).
+- **Drive automated differential fuzzing**: Pipe `gaps --arch rv64` JSON straight into `box64-dynarec-oracle --gaps-json` to test every synthesizable RV64 opcode gap and detect when a PR promotes an op from interpreter fallback to DynaRec.
+
 ## Running Tests
 
 ```bash
